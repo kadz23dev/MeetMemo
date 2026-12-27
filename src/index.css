@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-canvas: #faf7f0;
+  --color-ink: #09090b;
+  --color-primary: #fde047;
+  --color-accent: #6366f1;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #faf7f0;
+    color: #09090b;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 3px solid #09090b;
+    outline-offset: 2px;
+  }
+}
+
+.nb-card {
+  background-color: #ffffff;
+  border: 2px solid #09090b;
+  box-shadow: 4px 4px 0px #09090b;
+}
+
+.nb-card-interactive {
+  background-color: #ffffff;
+  border: 2px solid #09090b;
+  box-shadow: 4px 4px 0px #09090b;
+  transition: transform 100ms ease, box-shadow 100ms ease, background-color 100ms ease;
+}
+
+.nb-card-interactive:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0px #09090b;
+}
+
+.nb-card-interactive:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0px #09090b;
+}
+
+.nb-input {
+  background-color: #ffffff;
+  border: 2px solid #09090b;
+  box-shadow: 2px 2px 0px #09090b;
+}
+
+.nb-input:focus {
+  outline: none;
+  background-color: #fefce8;
+  box-shadow: 4px 4px 0px #09090b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
