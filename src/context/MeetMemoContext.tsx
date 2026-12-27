@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { apiClient } from '../services/apiClient';
 import {
   clearAllDatabaseTables,
@@ -26,6 +34,7 @@ import {
 } from '../services/personService';
 import { getAllPhotoUrlMap, savePhotoBlob } from '../services/photoService';
 import { searchPeopleWithFuse } from '../services/searchService';
+import { isSupabaseConfigured, supabaseService } from '../services/supabaseService';
 import type {
   EnrichedMeeting,
   EventItem,
@@ -34,6 +43,8 @@ import type {
   Person,
   SearchResultItem,
 } from '../types/meetmemo';
+
+export type BackendEngine = 'supabase' | 'sqlite' | 'indexeddb';
 
 interface MeetMemoState {
   events: EventItem[];
@@ -88,6 +99,7 @@ interface MeetMemoContextValue {
   people: Person[];
   meetings: Meeting[];
   isLoading: boolean;
+  backendEngine: BackendEngine;
   activeEvent: EventItem | undefined;
   enrichedMeetings: EnrichedMeeting[];
   toasts: ToastMessage[];
@@ -133,11 +145,21 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     meetings: [],
   });
   const [isLoading, setIsLoading] = useState(true);
+  const [backendEngine, setBackendEngine] = useState<BackendEngine>(
+    isSupabaseConfigured ? 'supabase' : 'indexeddb'
+  );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const useApiRef = useRef(false);
+  const engineRef = useRef<BackendEngine>(isSupabaseConfigured ? 'supabase' : 'indexeddb');
 
   const reloadState = useCallback(async () => {
-    if (useApiRef.current) {
+    const engine = engineRef.current;
+    if (engine === 'supabase') {
+      const data = await supabaseService.fetchState();
+      setState(data);
+      return;
+    }
+
+    if (engine === 'sqlite') {
       const data = await apiClient.fetchState();
       setState(data);
       return;
@@ -160,22 +182,43 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     let mounted = true;
+    let unsubscribeRealtime: (() => void) | undefined;
+
     (async () => {
       try {
-        const hasApi = await checkSqliteApiAvailable();
-        useApiRef.current = hasApi;
-        if (!hasApi) {
-          await ensureInitialSeed();
-        }
-        if (mounted) {
-          await reloadState();
+        if (isSupabaseConfigured) {
+          engineRef.current = 'supabase';
+          if (mounted) setBackendEngine('supabase');
+          const initial = await supabaseService.fetchState();
+          if (initial.events.length === 0 && initial.people.length === 0) {
+            await supabaseService.restoreDemo();
+          }
+          if (mounted) {
+            await reloadState();
+          }
+          unsubscribeRealtime = supabaseService.subscribeRealtime(() => {
+            if (mounted) void reloadState();
+          });
+        } else {
+          const hasApi = await checkSqliteApiAvailable();
+          const chosen: BackendEngine = hasApi ? 'sqlite' : 'indexeddb';
+          engineRef.current = chosen;
+          if (mounted) setBackendEngine(chosen);
+          if (!hasApi) {
+            await ensureInitialSeed();
+          }
+          if (mounted) {
+            await reloadState();
+          }
         }
       } finally {
         if (mounted) setIsLoading(false);
       }
     })();
+
     return () => {
       mounted = false;
+      if (unsubscribeRealtime) unsubscribeRealtime();
     };
   }, [reloadState]);
 
@@ -212,9 +255,13 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const createEvent = useCallback(
     async (input: CreateEventInput): Promise<EventItem> => {
-      const created = useApiRef.current
-        ? await apiClient.createEvent(input)
-        : await createEventRecord(input);
+      const engine = engineRef.current;
+      const created =
+        engine === 'supabase'
+          ? await supabaseService.createEvent(input)
+          : engine === 'sqlite'
+            ? await apiClient.createEvent(input)
+            : await createEventRecord(input);
       await reloadState();
       return created;
     },
@@ -223,7 +270,10 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const updateEvent = useCallback(
     async (id: string, patch: Partial<CreateEventInput>) => {
-      if (useApiRef.current) {
+      const engine = engineRef.current;
+      if (engine === 'supabase') {
+        await supabaseService.updateEvent(id, patch);
+      } else if (engine === 'sqlite') {
         await apiClient.updateEvent(id, patch);
       } else {
         await updateEventRecord(id, patch);
@@ -235,7 +285,10 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const deleteEvent = useCallback(
     async (id: string) => {
-      if (useApiRef.current) {
+      const engine = engineRef.current;
+      if (engine === 'supabase') {
+        await supabaseService.deleteEvent(id);
+      } else if (engine === 'sqlite') {
         await apiClient.deleteEvent(id);
       } else {
         await deleteEventRecord(id);
@@ -247,7 +300,10 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const setActiveEvent = useCallback(
     async (id: string) => {
-      if (useApiRef.current) {
+      const engine = engineRef.current;
+      if (engine === 'supabase') {
+        await supabaseService.activateEvent(id);
+      } else if (engine === 'sqlite') {
         await apiClient.activateEvent(id);
       } else {
         await setActiveEventRecord(id);
@@ -259,7 +315,13 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const createConnection = useCallback(
     async (input: CreateConnectionInput): Promise<Person> => {
-      if (useApiRef.current) {
+      const engine = engineRef.current;
+      if (engine === 'supabase') {
+        const person = await supabaseService.createConnection(input);
+        await reloadState();
+        return person;
+      }
+      if (engine === 'sqlite') {
         const person = await apiClient.createConnection(input);
         await reloadState();
         return person;
@@ -296,7 +358,10 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const updatePerson = useCallback(
     async (id: string, patch: Partial<Omit<Person, 'id' | 'createdAt' | 'photoUrl'>>) => {
-      if (useApiRef.current) {
+      const engine = engineRef.current;
+      if (engine === 'supabase') {
+        await supabaseService.updatePerson(id, patch);
+      } else if (engine === 'sqlite') {
         await apiClient.updatePerson(id, patch);
       } else {
         await updatePersonRecord(id, patch);
@@ -308,7 +373,10 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const deletePerson = useCallback(
     async (id: string) => {
-      if (useApiRef.current) {
+      const engine = engineRef.current;
+      if (engine === 'supabase') {
+        await supabaseService.deletePerson(id);
+      } else if (engine === 'sqlite') {
         await apiClient.deletePerson(id);
       } else {
         await deletePersonRecord(id);
@@ -320,9 +388,13 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const addMeeting = useCallback(
     async (input: AddMeetingInput): Promise<Meeting> => {
-      const created = useApiRef.current
-        ? await apiClient.addMeeting(input)
-        : await createMeetingRecord(input);
+      const engine = engineRef.current;
+      const created =
+        engine === 'supabase'
+          ? await supabaseService.addMeeting(input)
+          : engine === 'sqlite'
+            ? await apiClient.addMeeting(input)
+            : await createMeetingRecord(input);
       await reloadState();
       return created;
     },
@@ -331,7 +403,10 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const toggleFollowUpStatus = useCallback(
     async (meetingId: string) => {
-      if (useApiRef.current) {
+      const engine = engineRef.current;
+      if (engine === 'supabase') {
+        await supabaseService.toggleFollowUp(meetingId);
+      } else if (engine === 'sqlite') {
         await apiClient.toggleFollowUp(meetingId);
       } else {
         await toggleMeetingFollowUp(meetingId);
@@ -343,7 +418,10 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const deleteMeeting = useCallback(
     async (meetingId: string) => {
-      if (useApiRef.current) {
+      const engine = engineRef.current;
+      if (engine === 'supabase') {
+        await supabaseService.deleteMeeting(meetingId);
+      } else if (engine === 'sqlite') {
         await apiClient.deleteMeeting(meetingId);
       } else {
         await deleteMeetingRecord(meetingId);
@@ -364,7 +442,10 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const resetDemoData = useCallback(async () => {
-    if (useApiRef.current) {
+    const engine = engineRef.current;
+    if (engine === 'supabase') {
+      await supabaseService.restoreDemo();
+    } else if (engine === 'sqlite') {
       await apiClient.restoreDemo();
     } else {
       await restoreDemoDataset();
@@ -374,7 +455,10 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [notify, reloadState]);
 
   const clearAllData = useCallback(async () => {
-    if (useApiRef.current) {
+    const engine = engineRef.current;
+    if (engine === 'supabase') {
+      await supabaseService.clearAll();
+    } else if (engine === 'sqlite') {
       await apiClient.clearAll();
     } else {
       await clearAllDatabaseTables();
@@ -389,6 +473,7 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       people: state.people,
       meetings: state.meetings,
       isLoading,
+      backendEngine,
       activeEvent,
       enrichedMeetings,
       toasts,
@@ -411,6 +496,7 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [
       activeEvent,
       addMeeting,
+      backendEngine,
       clearAllData,
       createConnection,
       createEvent,

@@ -1,11 +1,18 @@
 import React, { useState } from 'react';
 import { Database, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react';
 import { useMeetMemo } from '../context/MeetMemoContext';
+import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 
+const engineLabels = {
+  supabase: 'Supabase Realtime (Cloud Postgres)',
+  sqlite: 'Local SQLite API (data/meetmemo.sqlite)',
+  indexeddb: 'Browser IndexedDB (Local Fallback)',
+};
+
 export const SettingsPage: React.FC = () => {
-  const { people, events, meetings, resetDemoData, clearAllData } = useMeetMemo();
+  const { people, events, meetings, backendEngine, resetDemoData, clearAllData } = useMeetMemo();
   const [confirmClear, setConfirmClear] = useState(false);
 
   return (
@@ -20,11 +27,16 @@ export const SettingsPage: React.FC = () => {
       </div>
 
       <section className="nb-card rounded-md p-5 space-y-4">
-        <div className="flex items-center gap-2.5">
-          <Database className="h-4 w-4 text-zinc-950 stroke-[2.5]" aria-hidden="true" />
-          <h2 className="text-sm font-extrabold uppercase text-zinc-950">
-            SQLite Database Workspace (data/meetmemo.sqlite)
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Database className="h-4 w-4 text-zinc-950 stroke-[2.5]" aria-hidden="true" />
+            <h2 className="text-sm font-extrabold uppercase text-zinc-950">
+              Active Database Engine
+            </h2>
+          </div>
+          <Badge tone={backendEngine === 'supabase' ? 'emerald' : 'indigo'}>
+            {engineLabels[backendEngine]}
+          </Badge>
         </div>
 
         <div className="grid grid-cols-3 gap-3 text-center">
