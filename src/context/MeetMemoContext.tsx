@@ -1,5 +1,30 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
+import {
+  clearAllDatabaseTables,
+  ensureInitialSeed,
+  restoreDemoDataset,
+} from '../services/database';
+import {
+  createEventRecord,
+  deleteEventRecord,
+  listEvents,
+  setActiveEventRecord,
+  updateEventRecord,
+} from '../services/eventService';
+import {
+  createMeetingRecord,
+  deleteMeetingRecord,
+  listMeetings,
+  toggleMeetingFollowUp,
+} from '../services/meetingService';
+import {
+  createPersonWithMeeting,
+  deletePersonRecord,
+  listPeople,
+  updatePersonRecord,
+} from '../services/personService';
+import { getAllPhotoUrlMap, savePhotoBlob } from '../services/photoService';
 import { searchPeopleWithFuse } from '../services/searchService';
 import type {
   EnrichedMeeting,
@@ -88,6 +113,19 @@ interface MeetMemoContextValue {
 
 const MeetMemoContext = createContext<MeetMemoContextValue | null>(null);
 
+async function checkSqliteApiAvailable(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/health');
+    if (!res.ok) return false;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return false;
+    const json = (await res.json()) as { ok?: boolean };
+    return Boolean(json.ok);
+  } catch {
+    return false;
+  }
+}
+
 export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<MeetMemoState>({
     events: [],
@@ -96,18 +134,42 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   });
   const [isLoading, setIsLoading] = useState(true);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const useApiRef = useRef(false);
 
-  const reloadFromServer = useCallback(async () => {
-    const data = await apiClient.fetchState();
-    setState(data);
+  const reloadState = useCallback(async () => {
+    if (useApiRef.current) {
+      const data = await apiClient.fetchState();
+      setState(data);
+      return;
+    }
+
+    const [events, rawPeople, meetings, photoUrls] = await Promise.all([
+      listEvents(),
+      listPeople(),
+      listMeetings(),
+      getAllPhotoUrlMap(),
+    ]);
+
+    const people = rawPeople.map((p) => ({
+      ...p,
+      photoUrl: p.photoId ? photoUrls.get(p.photoId) : undefined,
+    }));
+
+    setState({ events, people, meetings });
   }, []);
 
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
-        const data = await apiClient.fetchState();
-        if (mounted) setState(data);
+        const hasApi = await checkSqliteApiAvailable();
+        useApiRef.current = hasApi;
+        if (!hasApi) {
+          await ensureInitialSeed();
+        }
+        if (mounted) {
+          await reloadState();
+        }
       } finally {
         if (mounted) setIsLoading(false);
       }
@@ -115,7 +177,7 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [reloadState]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -150,85 +212,145 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const createEvent = useCallback(
     async (input: CreateEventInput): Promise<EventItem> => {
-      const created = await apiClient.createEvent(input);
-      await reloadFromServer();
+      const created = useApiRef.current
+        ? await apiClient.createEvent(input)
+        : await createEventRecord(input);
+      await reloadState();
       return created;
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const updateEvent = useCallback(
     async (id: string, patch: Partial<CreateEventInput>) => {
-      await apiClient.updateEvent(id, patch);
-      await reloadFromServer();
+      if (useApiRef.current) {
+        await apiClient.updateEvent(id, patch);
+      } else {
+        await updateEventRecord(id, patch);
+      }
+      await reloadState();
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const deleteEvent = useCallback(
     async (id: string) => {
-      await apiClient.deleteEvent(id);
-      await reloadFromServer();
+      if (useApiRef.current) {
+        await apiClient.deleteEvent(id);
+      } else {
+        await deleteEventRecord(id);
+      }
+      await reloadState();
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const setActiveEvent = useCallback(
     async (id: string) => {
-      await apiClient.activateEvent(id);
-      await reloadFromServer();
+      if (useApiRef.current) {
+        await apiClient.activateEvent(id);
+      } else {
+        await setActiveEventRecord(id);
+      }
+      await reloadState();
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const createConnection = useCallback(
     async (input: CreateConnectionInput): Promise<Person> => {
-      const person = await apiClient.createConnection(input);
-      await reloadFromServer();
+      if (useApiRef.current) {
+        const person = await apiClient.createConnection(input);
+        await reloadState();
+        return person;
+      }
+
+      let photoId: string | undefined;
+      if (input.photoBlob) {
+        const savedPhoto = await savePhotoBlob(input.photoBlob);
+        photoId = savedPhoto.id;
+      }
+
+      const { person } = await createPersonWithMeeting({
+        name: input.name,
+        company: input.company,
+        jobTitle: input.jobTitle,
+        email: input.email,
+        phone: input.phone,
+        socialLinks: input.socialLinks,
+        tags: input.tags,
+        photoId,
+        eventId: input.eventId,
+        metAt: input.metAt,
+        notes: input.notes,
+        followUpAction: input.followUpAction,
+        followUpDate: input.followUpDate,
+        followUpStatus: input.followUpStatus,
+      });
+
+      await reloadState();
       return person;
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const updatePerson = useCallback(
     async (id: string, patch: Partial<Omit<Person, 'id' | 'createdAt' | 'photoUrl'>>) => {
-      await apiClient.updatePerson(id, patch);
-      await reloadFromServer();
+      if (useApiRef.current) {
+        await apiClient.updatePerson(id, patch);
+      } else {
+        await updatePersonRecord(id, patch);
+      }
+      await reloadState();
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const deletePerson = useCallback(
     async (id: string) => {
-      await apiClient.deletePerson(id);
-      await reloadFromServer();
+      if (useApiRef.current) {
+        await apiClient.deletePerson(id);
+      } else {
+        await deletePersonRecord(id);
+      }
+      await reloadState();
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const addMeeting = useCallback(
     async (input: AddMeetingInput): Promise<Meeting> => {
-      const created = await apiClient.addMeeting(input);
-      await reloadFromServer();
+      const created = useApiRef.current
+        ? await apiClient.addMeeting(input)
+        : await createMeetingRecord(input);
+      await reloadState();
       return created;
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const toggleFollowUpStatus = useCallback(
     async (meetingId: string) => {
-      await apiClient.toggleFollowUp(meetingId);
-      await reloadFromServer();
+      if (useApiRef.current) {
+        await apiClient.toggleFollowUp(meetingId);
+      } else {
+        await toggleMeetingFollowUp(meetingId);
+      }
+      await reloadState();
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const deleteMeeting = useCallback(
     async (meetingId: string) => {
-      await apiClient.deleteMeeting(meetingId);
-      await reloadFromServer();
+      if (useApiRef.current) {
+        await apiClient.deleteMeeting(meetingId);
+      } else {
+        await deleteMeetingRecord(meetingId);
+      }
+      await reloadState();
     },
-    [reloadFromServer]
+    [reloadState]
   );
 
   const searchConnections = useCallback(
@@ -242,16 +364,24 @@ export const MeetMemoProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const resetDemoData = useCallback(async () => {
-    await apiClient.restoreDemo();
-    await reloadFromServer();
+    if (useApiRef.current) {
+      await apiClient.restoreDemo();
+    } else {
+      await restoreDemoDataset();
+    }
+    await reloadState();
     notify('Demo dataset restored (Codex Community Meetup — Mumbai)', 'info');
-  }, [notify, reloadFromServer]);
+  }, [notify, reloadState]);
 
   const clearAllData = useCallback(async () => {
-    await apiClient.clearAll();
-    await reloadFromServer();
+    if (useApiRef.current) {
+      await apiClient.clearAll();
+    } else {
+      await clearAllDatabaseTables();
+    }
+    await reloadState();
     notify('All MeetMemo database records cleared', 'info');
-  }, [notify, reloadFromServer]);
+  }, [notify, reloadState]);
 
   const value = useMemo<MeetMemoContextValue>(
     () => ({
